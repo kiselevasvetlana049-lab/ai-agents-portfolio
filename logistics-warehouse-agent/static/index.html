@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Начальник склада · Агент оптимизации · ТрансЛогик</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261011">
+</head>
+<body>
+<div class="topbar">
+  <div class="brand"><div class="logo-mark">ТЛ</div><b>Агент оптимизации склада · начальник склада</b></div>
+  <span class="who">система предлагает — человек утверждает</span>
+  <button class="btn btn-ghost" style="color:#cbd5e1;border-color:#334155" id="regen-btn">↻ Пересчитать</button>
+</div>
+<div class="main">
+
+  <div class="counters">
+    <div class="counter warn"><b id="c-proposed">—</b><span>на утверждении</span></div>
+    <div class="counter"><b id="c-approved">—</b><span>утверждено</span></div>
+    <div class="counter"><b id="c-rejected">—</b><span>отклонено</span></div>
+    <div class="counter"><b id="c-routes">—</b><span>маршрутов на терминалах</span></div>
+    <div class="counter"><b id="c-hot">—</b><span>горячих SKU в дальних зонах</span></div>
+  </div>
+
+  <h2>Рекомендации агента</h2>
+  <div id="recs"></div>
+
+  <div class="metrics-card">
+    <h2 style="font-size:17px">Отчёт «до / после»</h2>
+    <div id="metrics"></div>
+    <div class="muted" style="font-size:12.5px;margin-top:8px">Колонка «после» пересчитывается по мере утверждения рекомендаций.</div>
+  </div>
+
+  <div class="section-title">Журнал событий</div>
+  <div class="feed" id="events"></div>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const TYPE_NAME = { slotting: "слоттинг", wave: "волны заказов", route: "маршрут сборщика", shifts: "балансировка смен" };
+let selectedId = null;
+let lastData = null;
+
+async function api(path, opts = {}) {
+  const o = { headers: {}, ...opts };
+  if (o.body) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
+  const r = await fetch(path, o);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+
+function payloadHtml(rec) {
+  const p = rec.payload || {};
+  if (rec.rtype === "slotting" && p.swaps) {
+    return `<div class="payload"><table>
+      <tr><th>Товар (частый)</th><th>Было</th><th>Станет</th><th>Меняем с (редкий)</th></tr>
+      ${p.swaps.map((s) => `<tr><td>${esc(s.name)} <span class="muted">(${esc(s.sku)})</span></td><td>${esc(s.from)}</td><td><b>${esc(s.to)}</b></td><td>${esc(s.name2)} <span class="muted">(${esc(s.sku2)})</span></td></tr>`).join("")}
+    </table></div>`;
+  }
+  if (rec.rtype === "wave" && p.waves) {
+    return `<div class="payload wave-list">
+      ${p.waves.map((w) => `<div><b>Волна ${w.wave}:</b> ${w.orders.map(esc).join(", ")}</div>`).join("")}
+      <div class="muted" style="margin-top:6px">Сборщик обходит склад один раз на волну — шесть заказов за проход.</div>
+    </div>`;
+  }
+  if (rec.rtype === "route" && p.cells) {
+    return `<div class="payload">
+      <div class="chips">${p.cells.map((c, i) => `<span class="chip-cell ${i === 0 ? "first" : ""}">${i + 1}. ${esc(c)}</span>`).join("")}</div>
+      <div class="muted" style="font-size:12.5px;margin-top:8px">Порядок «змейкой» по зонам и коридорам, без возвратов. После утверждения маршрут уйдёт на терминал сборщика (<a href="/picker">терминал</a>).</div>
+    </div>`;
+  }
+  if (rec.rtype === "shifts" && p.after) {
+    return `<div class="payload wave-list">
+      <div><b>Сейчас:</b> Смена 1 — ${p.before["Смена 1"].length} заказов, Смена 2 — ${p.before["Смена 2"].length}</div>
+      <div><b>Предлагается:</b> Смена 1 — ${p.after["Смена 1"].length} заказов, Смена 2 — ${p.after["Смена 2"].length} (по 3 сборщика в смене)</div>
+    </div>`;
+  }
+  return "";
+}
+
+function render() {
+  const d = lastData;
+  $("#c-proposed").textContent = d.counters.proposed;
+  $("#c-approved").textContent = d.counters.approved;
+  $("#c-rejected").textContent = d.counters.rejected;
+  $("#c-routes").textContent = d.counters.routes_sent;
+  $("#c-hot").textContent = d.summary.hot_in_far_zones;
+
+  $("#recs").innerHTML = d.recommendations.map((rec) => `
+    <div class="rec-card ${rec.status} ${rec.id === selectedId ? "selected" : ""}" data-id="${rec.id}">
+      <div class="rec-head">
+        <span class="num">Рекомендация №${rec.id}</span>
+        <span class="badge b-${rec.rtype}">${TYPE_NAME[rec.rtype] || rec.rtype}</span>
+        <span class="right">
+          <span class="badge b-${rec.status}">${rec.status === "proposed" ? "на утверждении" : rec.status === "approved" ? "утверждено" : "отклонено"}</span>
+        </span>
+      </div>
+      ${rec.status === "proposed" ? `
+      <div class="rec-actions">
+        <button class="btn btn-primary approve-btn" data-id="${rec.id}">✅ Утвердить</button>
+        <button class="btn btn-danger reject-btn" data-id="${rec.id}">✖ Отклонить</button>
+        <span class="muted" style="font-size:12px">Без подтверждения в WMS ничего не меняется</span>
+      </div>` : ""}
+      <div class="rec-block"><span class="lbl">Что</span><br>${esc(rec.what)}</div>
+      <div class="rec-block"><span class="lbl">Почему</span><br>${esc(rec.why)}</div>
+      <div class="rec-block effect">Эффект: ${esc(rec.effect)}</div>
+      ${rec.explain ? `<div class="explain-box">${esc(rec.explain)}</div>` : ""}
+      ${payloadHtml(rec)}
+    </div>`).join("") || '<div class="empty">Рекомендаций нет — нажмите «Пересчитать».</div>';
+
+  $("#metrics").innerHTML = d.metrics.map((m) => `
+    <div class="metric-row">
+      <span class="name">${esc(m.name)}</span>
+      <span class="vals">
+        <span class="before">${m.before_v} ${esc(m.unit)}</span>
+        <span class="arrow">→</span>
+        <span class="after">${m.after_v ?? "?"} ${esc(m.unit)}</span>
+      </span>
+    </div>`).join("");
+
+  $("#events").innerHTML = d.events.map((e) => `
+    <div class="ev"><span><b>${esc(e.type)}</b>: ${esc(e.payload || "")}</span><span class="when">${esc((e.created_at || "").slice(11, 16))}</span></div>`).join("");
+
+  document.querySelectorAll(".rec-card").forEach((c) => c.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    selectedId = parseInt(c.dataset.id, 10);
+    document.querySelectorAll(".rec-card").forEach((x) => x.classList.toggle("selected", x === c));
+  }));
+  document.querySelectorAll(".approve-btn").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation(); decide(parseInt(b.dataset.id, 10), "approve");
+  }));
+  document.querySelectorAll(".reject-btn").forEach((b) => b.addEventListener("click", (e) => {
+    e.stopPropagation(); decide(parseInt(b.dataset.id, 10), "reject");
+  }));
+}
+
+async function decide(id, action) {
+  try {
+    await api(`/api/recommendations/${id}/decide`, { method: "POST", body: { action } });
+  } catch (err) {
+    alert("Ошибка: " + err.message);
+  }
+  await refresh();
+}
+
+async function refresh() {
+  try { lastData = await api("/api/overview"); } catch (_) { return; }
+  render();
+}
+
+/* ---------- служебное ---------- */
+
+$("#regen-btn").addEventListener("click", async () => {
+  await api("/api/recommendations/regenerate", { method: "POST" });
+  selectedId = null;
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 6000);
+</script>
+</body>
+</html>

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Рабочее место оператора · ТрансЛогик</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<div class="op-wrap">
+  <h1>Контакт-центр: переданные диалоги</h1>
+  <div class="sub">Диалоги, переданные «Умным ассистентом», — со всей историей переписки.</div>
+
+  <div class="op-key">
+    <input type="password" id="op-key" placeholder="Ключ оператора (из .env: OPERATOR_KEY)">
+    <input type="text" id="op-name" placeholder="Ваше имя" style="max-width:180px">
+    <button class="btn btn-primary" id="op-connect">Подключиться</button>
+    <span class="save-note" id="op-note"></span>
+  </div>
+
+  <div id="op-queue"><div class="empty">Введите ключ и подключитесь, чтобы увидеть очередь.</div></div>
+</div>
+
+<script>
+"use strict";
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => document.querySelectorAll(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtTime = (iso) => iso ? iso.replace("T", " ").slice(0, 16) : "—";
+const WHO = { user: "клиент", assistant: "ассистент", system: "система", operator: "оператор" };
+
+let opKey = localStorage.getItem("op_key") || "";
+let opName = localStorage.getItem("op_name") || "";
+let timer = null;
+let queueData = { items: [], contacts: {} };
+
+if (opKey) { $("#op-key").value = opKey; $("#op-name").value = opName; connect(); }
+
+async function opApi(path, options = {}) {
+  const opts = { headers: { "X-Operator-Key": opKey }, ...options };
+  if (opts.body) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.body); }
+  const resp = await fetch(path, opts);
+  if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || resp.statusText);
+  return resp.json();
+}
+
+async function connect() {
+  opKey = $("#op-key").value.trim();
+  opName = $("#op-name").value.trim() || "Оператор";
+  if (!opKey) return;
+  try {
+    queueData = await opApi("/api/operator/queue");
+    localStorage.setItem("op_key", opKey);
+    localStorage.setItem("op_name", opName);
+    $("#op-note").textContent = "Подключено ✓";
+    render();
+    if (timer) clearInterval(timer);
+    timer = setInterval(refresh, 5000);
+  } catch (err) {
+    $("#op-note").textContent = "Ошибка: " + err.message;
+  }
+}
+
+async function refresh() {
+  try {
+    const prev = JSON.stringify(queueData.items.map((i) => i.id + ":" + i.messages.length));
+    queueData = await opApi("/api/operator/queue");
+    if (prev !== JSON.stringify(queueData.items.map((i) => i.id + ":" + i.messages.length))) render();
+  } catch (_) { clearInterval(timer); }
+}
+
+function render() {
+  const box = $("#op-queue");
+  const items = queueData.items;
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">Переданных диалогов нет. Здесь появятся обращения, которые ассистент или клиент передал оператору.</div>';
+    return;
+  }
+  box.innerHTML = items.map((d) => {
+    const c = queueData.contacts[d.client_id] || {};
+    const isMine = d.status === "in_progress";
+    return `
+    <div class="op-dialog-card">
+      <div class="head">
+        <div class="who"><b>${esc(d.client_name)}</b>
+          <span>клиент #${d.client_id}${d.order_number ? " · заказ " + esc(d.order_number) : ""}${c.phone ? " · " + esc(c.phone) : ""}${c.email ? " · " + esc(c.email) : ""}</span>
+        </div>
+        <span class="badge ${isMine ? "b-delivering" : "b-delayed"}">${isMine ? "ведёт " + esc(d.operator_name || "оператор") : "ожидает оператора"}</span>
+        <span style="color:var(--muted);font-size:13px">передан ${fmtTime(d.escalated_at)}</span>
+      </div>
+      <div class="op-msgs">
+        ${d.messages.map((m) => `<div class="msg-line ${m.role}"><span class="who">${WHO[m.role] || m.role}</span><span>${esc(m.content)}</span></div>`).join("")}
+      </div>
+      ${isMine ? `
+        <div class="op-reply">
+          <input placeholder="Ответ клиенту…" maxlength="1000" data-dialog="${d.id}">
+          <button class="btn btn-primary btn-sm op-send" data-dialog="${d.id}">Отправить</button>
+          <button class="btn btn-ghost btn-sm op-close" data-dialog="${d.id}">Закрыть обращение</button>
+        </div>` : `
+        <button class="btn btn-warn btn-sm op-accept" data-dialog="${d.id}">Принять диалог</button>`}
+    </div>`;
+  }).join("");
+
+  $$(".op-accept").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    await opApi(`/api/operator/dialogs/${b.dataset.dialog}/accept`, { method: "POST", body: { name: opName } });
+    refresh();
+  }));
+  $$(".op-send").forEach((b) => b.addEventListener("click", async () => {
+    const input = document.querySelector(`.op-reply input[data-dialog="${b.dataset.dialog}"]`);
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    await opApi(`/api/operator/dialogs/${b.dataset.dialog}/reply`, { method: "POST", body: { text } });
+    refresh();
+  }));
+  $$(".op-reply input").forEach((input) => input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") document.querySelector(`.op-send[data-dialog="${input.dataset.dialog}"]`).click();
+  }));
+  $$(".op-close").forEach((b) => b.addEventListener("click", async () => {
+    await opApi(`/api/operator/dialogs/${b.dataset.dialog}/close`, { method: "POST" });
+    refresh();
+  }));
+}
+
+$("#op-connect").addEventListener("click", connect);
+</script>
+</body>
+</html>

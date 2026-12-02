@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Личный кабинет «ТрансЛогик»</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261011">
+</head>
+<body>
+
+<!-- ЭКРАН ВХОДА -->
+<div id="view-login">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="logo-mark">ТЛ</div>
+      <div>
+        <h1>ТрансЛогик</h1>
+      </div>
+    </div>
+    <div class="sub">Личный кабинет клиента · демо-режим</div>
+    <select id="login-select" size="8"></select>
+    <button class="btn btn-primary" id="login-btn" style="width:100%">Войти в личный кабинет</button>
+    <div class="login-hint">Это демо личного кабинета: вход упрощён (выбор клиента).<br>
+      <a href="/operator">Вход для оператора контакт-центра →</a></div>
+  </div>
+</div>
+
+<!-- ЛИЧНЫЙ КАБИНЕТ -->
+<div id="view-app">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo-mark">ТЛ</div><b>ТрансЛогик</b></div>
+    <button class="nav-item active" data-page="orders"><span class="ico">📦</span> Заказы</button>
+    <button class="nav-item" data-page="appeals"><span class="ico">💬</span> Обращения</button>
+    <button class="nav-item" data-page="profile"><span class="ico">👤</span> Профиль</button>
+    <button class="nav-item" data-page="settings"><span class="ico">⚙️</span> Настройки</button>
+    <div class="spacer"></div>
+    <div class="sync-box">
+      <span class="t">Синхронизация с 1С:ТМС</span><br>
+      <span id="sync-last">загрузка…</span><br>
+      <span class="t">каждые <span id="sync-int">10</span> мин ·</span> <a id="sync-run">обновить</a>
+    </div>
+    <button class="nav-item logout-btn" id="logout-btn"><span class="ico">⏻</span> Выйти</button>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <h2 id="page-title">Мои заказы</h2>
+      <div class="user-chip"><span id="user-name"></span><div class="avatar" id="user-avatar">К</div></div>
+    </div>
+
+    <!-- Заказы -->
+    <section class="page active" id="page-orders">
+      <div class="toolbar">
+        <input type="search" id="order-search" placeholder="Поиск по номеру, городу, грузу…">
+        <button class="chip active" data-filter="all">Все</button>
+        <button class="chip" data-filter="active">В работе</button>
+        <button class="chip" data-filter="Задерживается">Задержки</button>
+        <button class="chip" data-filter="Доставлен">Доставлены</button>
+      </div>
+      <div class="orders-grid" id="orders-grid"></div>
+      <div class="empty" id="orders-empty" style="display:none">Заказов пока нет — данные появятся после первой синхронизации с 1С:ТМС.</div>
+    </section>
+
+    <!-- Обращения -->
+    <section class="page" id="page-appeals">
+      <div id="appeals-list"></div>
+      <div class="empty" id="appeals-empty" style="display:none">Обращений пока не было. Откройте «Умного ассистента» — все диалоги сохраняются здесь.</div>
+    </section>
+
+    <!-- Профиль -->
+    <section class="page" id="page-profile">
+      <div class="form-card">
+        <h3>Профиль клиента</h3>
+        <div class="field"><label>ФИО / контактное лицо</label><input id="pf-name" readonly></div>
+        <div class="field"><label>Организация</label><input id="pf-company" readonly></div>
+        <div class="field"><label>Номер договора</label><input id="pf-contract" readonly></div>
+        <div class="field"><label>Телефон</label><input id="pf-phone"></div>
+        <div class="field"><label>Email</label><input id="pf-email"></div>
+        <button class="btn btn-primary" id="pf-save">Сохранить</button><span class="save-note" id="pf-note"></span>
+      </div>
+    </section>
+
+    <!-- Настройки -->
+    <section class="page" id="page-settings">
+      <div class="form-card">
+        <h3>Уведомления о статусах заказов</h3>
+        <div class="toggle-row">
+          <div class="t"><b>Email-уведомления</b><span>письмо при смене статуса заказа</span></div>
+          <label class="switch"><input type="checkbox" id="st-email"><span class="slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div class="t"><b>SMS-уведомления</b><span>сообщение при задержке доставки</span></div>
+          <label class="switch"><input type="checkbox" id="st-sms"><span class="slider"></span></label>
+        </div>
+        <div style="margin-top:18px">
+          <button class="btn btn-primary" id="st-save">Сохранить</button><span class="save-note" id="st-note"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- МОДАЛКА ЗАКАЗА -->
+<div class="modal-overlay" id="order-modal">
+  <div class="modal" id="order-modal-body"></div>
+</div>
+
+<!-- ЧАТ-ВИДЖЕТ «УМНОГО АССИСТЕНТА» -->
+<button class="chat-launcher" id="chat-launcher" title="Умный ассистент">🤖<span class="dot-alert"></span></button>
+<div class="chat-panel" id="chat-panel">
+  <div class="chat-head">
+    <div class="t">🤖 Умный ассистент <button id="chat-close" title="Свернуть">✕</button></div>
+    <div class="st" id="chat-status">Онлайн · отвечаю по данным вашего заказа</div>
+  </div>
+  <div class="chat-msgs" id="chat-msgs"></div>
+  <div class="chat-chips" id="chat-chips">
+    <button class="chat-chip" data-q="Почему задерживается мой заказ?">Почему заказ задерживается?</button>
+    <button class="chat-chip" data-q="Когда будет доставка?">Когда доставка?</button>
+    <button class="chat-chip" data-q="Как изменить адрес доставки?">Изменить адрес</button>
+    <button class="chat-chip" data-q="Где посмотреть документы по заказу?">Документы</button>
+  </div>
+  <div class="chat-input">
+    <input id="chat-input" placeholder="Задайте вопрос по заказу…" maxlength="1000">
+    <button class="btn btn-primary send" id="chat-send">→</button>
+  </div>
+  <div class="chat-foot">
+    <button class="btn btn-ghost btn-sm" id="chat-operator">👤 Позвать оператора</button>
+  </div>
+</div>
+
+<script src="/static/js/app.js?v=20261011"></script>
+</body>
+</html>

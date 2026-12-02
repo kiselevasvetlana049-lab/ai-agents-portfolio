@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Терминал сборщика · ТрансЛогик</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261011b">
+</head>
+<body>
+<div class="topbar">
+  <div class="brand"><div class="logo-mark">ТЛ</div><b>Терминал сборщика · маршруты волн</b></div>
+  <span class="who">обновляется автоматически после утверждения начальником склада</span>
+</div>
+<div class="main">
+  <div id="routes"></div>
+  <div class="empty" id="empty" style="display:none">Маршрутов пока нет. Они появятся здесь, когда начальник склада утвердит рекомендацию по маршрутам.</div>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function refresh() {
+  let d;
+  try { d = await (await fetch("/api/picker/routes")).json(); } catch (_) { return; }
+  const routes = d.routes || [];
+  $("#empty").style.display = routes.length ? "none" : "block";
+  $("#routes").innerHTML = routes.map((r) => `
+    <div class="rec-card">
+      <div class="rec-head">
+        <span class="num">Волна ${r.wave_no} · ${esc(r.picker)}</span>
+        <span class="badge b-wave">${r.orders.length} заказов</span>
+        <span class="badge b-approved">${Math.round(r.distance_m)} м</span>
+      </div>
+      <div class="payload wave-list">Заказы волны: ${r.orders.map(esc).join(", ")}</div>
+      <div class="payload"><div class="chips">
+        ${r.cells_seq.map((c, i) => `<span class="chip-cell ${i === 0 ? "first" : ""}">${i + 1}. ${esc(c)}</span>`).join("")}
+      </div></div>
+    </div>`).join("");
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

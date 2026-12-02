@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Сводка менеджера · Агент контроля задержек</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261011">
+</head>
+<body>
+<div class="topbar">
+  <div class="brand"><div class="logo-mark">ТЛ</div><b>Агент контроля задержек · сводка менеджера</b></div>
+  <span class="clock">дорожное время: <b id="demo-now">—</b> · порог риска: <b id="threshold">20</b> мин</span>
+</div>
+<div class="main">
+
+  <div class="counters">
+    <div class="counter warn"><b id="c-risk">—</b><span>рейсов под риском</span></div>
+    <div class="counter"><b id="c-warned">—</b><span>предупреждений отправлено</span></div>
+    <div class="counter"><b id="c-answered">—</b><span>клиентов ответили</span></div>
+    <div class="counter"><b id="c-delivered">—</b><span>доставлено сегодня</span></div>
+  </div>
+
+  <div class="section-title">Рейсы (кнопка «пробка» — демо: вручную создать дорожное событие)</div>
+  <table id="trips-table">
+    <thead><tr><th>Рейс</th><th>Клиент</th><th>Маршрут</th><th>Окно (1С:ТМС)</th><th>Прогноз</th><th>Статус</th><th></th></tr></thead>
+    <tbody id="trips"></tbody>
+  </table>
+
+  <div class="cols">
+    <div>
+      <div class="section-title">Предупреждения</div>
+      <div class="feed" id="warnings"></div>
+    </div>
+    <div>
+      <div class="section-title">Журнал событий</div>
+      <div class="feed" id="events"></div>
+    </div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <div class="section-title">Карточки событий в CRM</div>
+      <div class="feed" id="crm"></div>
+    </div>
+    <div>
+      <div class="section-title">Уведомления клиентам</div>
+      <div class="feed" id="notifications"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hm = (iso) => iso ? iso.slice(11, 16) : "—";
+const STATUS = {
+  active: ["b-new", "в пути"], at_risk: ["b-risk", "риск задержки"],
+  resolved: ["b-resolved", "окно перенесено"], accepted_late: ["b-late", "опоздание согласовано"],
+  rescheduled: ["b-resolved", "перенесён"], delivered: ["b-done", "доставлен"],
+};
+const EVT = {
+  ETA_SHIFTED: ["t-alert", "риск задержки"], TRAFFIC_ALERT: ["t-alert", "дорожное событие"],
+  CLIENT_RESPONSE: ["t-response", "ответ клиента"], WINDOW_CHANGED: ["t-response", "окно изменено"],
+  RESCHEDULED: ["t-response", "перенос рейса"], DELIVERED: ["t-delivered", "доставлен"],
+  ORDER_CREATED: ["", "новый рейс"],
+};
+
+async function api(path, opts = {}) {
+  const o = { headers: {}, ...opts };
+  if (o.body) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
+  const r = await fetch(path, o);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+
+async function refresh() {
+  let d;
+  try { d = await api("/api/manager/overview"); } catch (_) { return; }
+  $("#demo-now").textContent = d.demo_now.slice(11, 16);
+  $("#threshold").textContent = d.threshold_minutes;
+  $("#c-risk").textContent = d.counters.at_risk;
+  $("#c-warned").textContent = d.counters.warned_total;
+  $("#c-answered").textContent = d.counters.answered;
+  $("#c-delivered").textContent = d.counters.delivered;
+
+  $("#trips").innerHTML = d.trips.map((t) => {
+    const [cls, name] = STATUS[t.status] || ["b-new", t.status];
+    const busy = ["active", "at_risk"].includes(t.status);
+    return `<tr>
+      <td><b>${esc(t.number)}</b></td>
+      <td>${esc(t.client_name)}<div class="muted" style="font-size:12px">${esc(t.client_company || "")}</div></td>
+      <td>${esc(t.from_city)} → ${esc(t.to_city)}</td>
+      <td>${hm(t.window_start)}–${hm(t.window_end)}</td>
+      <td>${t.eta ? hm(t.eta) : "—"}</td>
+      <td><span class="badge ${cls}">${name}</span></td>
+      <td>${busy ? `<button class="btn btn-ghost traffic-btn" data-trip="${t.id}" title="Демо: сымитировать пробку на маршруте">пробка</button>` : ""}</td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="7" class="empty">Рейсов нет</td></tr>';
+
+  document.querySelectorAll(".traffic-btn").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { await api("/api/manager/traffic", { method: "POST", body: { trip_id: parseInt(b.dataset.trip, 10) } }); }
+    catch (e) { alert("Ошибка: " + e.message); }
+    refresh();
+  }));
+
+  $("#warnings").innerHTML = d.warnings.length ? d.warnings.map((w) => `
+    <div class="ev"><span class="tp ${w.status === "answered" ? "t-response" : "t-alert"}">${w.status === "answered" ? "есть ответ" : "ждём ответ"}</span>
+      <span><b>${esc(w.trip_number)}</b> · ${esc(w.client_name)} · задержка ~${w.delay_from_min}–${w.delay_to_min} мин<div class="muted" style="font-size:12px;margin-top:3px">${esc(w.text.slice(0, 140))}…</div></span>
+      <span class="when">${hm(w.created_at)}</span></div>`).join("")
+    : '<div class="empty">Предупреждений пока нет</div>';
+
+  $("#events").innerHTML = d.events.map((e) => {
+    const [cls, name] = EVT[e.type] || ["", e.type];
+    return `<div class="ev"><span class="tp ${cls}">${name}</span><span>${e.trip_number ? "<b>" + esc(e.trip_number) + "</b>: " : ""}${esc(e.payload || "")}</span><span class="when">${esc((e.created_at || "").slice(11, 16))}</span></div>`;
+  }).join("") || '<div class="empty">Событий пока нет</div>';
+
+  $("#crm").innerHTML = d.crm_cards.length ? d.crm_cards.map((c) => `
+    <div class="ev"><span class="tp">CRM</span><span><b>${esc(c.trip_number || "")}</b><div class="muted" style="font-size:12px;margin-top:3px">${esc(c.note)}</div></span><span class="when">${esc((c.updated_at || "").slice(11, 16))}</span></div>`).join("")
+    : '<div class="empty">Карточек пока нет</div>';
+
+  $("#notifications").innerHTML = d.notifications.length ? d.notifications.map((n) => `
+    <div class="ev"><span class="tp">${n.channel === "email" ? "email" : n.channel === "sms" ? "SMS" : "кабинет"}</span>
+      <span><b>${esc(n.trip_number || "")}</b><div class="muted" style="font-size:12px;margin-top:3px">${esc(n.text.slice(0, 140))}…</div></span><span class="when">${hm(n.created_at)}</span></div>`).join("")
+    : '<div class="empty">Уведомлений пока нет</div>';
+}
+
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

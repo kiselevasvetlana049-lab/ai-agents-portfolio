@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Доставки · ТрансЛогик</title>
+  <link rel="stylesheet" href="/static/css/style.css?v=20261011">
+</head>
+<body>
+
+<!-- ЭКРАН ВХОДА -->
+<div id="view-login">
+  <div class="login-card">
+    <div class="brand"><div class="logo-mark">ТЛ</div><h1>ТрансЛогик · Доставки</h1></div>
+    <div class="sub">Личный кабинет клиента · демо-режим</div>
+    <select id="login-select" size="4"></select>
+    <button class="btn btn-primary" id="login-btn" style="width:100%">Войти</button>
+    <div class="login-hint">Агент заранее предупреждает о риске задержки доставки.<br>
+      <a href="/manager">Сводка менеджера →</a></div>
+  </div>
+</div>
+
+<!-- ЛИЧНЫЙ КАБИНЕТ -->
+<div id="view-app">
+  <div class="topbar">
+    <div class="brand"><div class="logo-mark">ТЛ</div><b>Мои доставки</b></div>
+    <span class="who" id="user-name"></span>
+    <span class="clock">дорожное время: <b id="demo-now">—</b></span>
+    <button class="btn btn-ghost btn-sm" id="logout-btn" style="color:#fca5a5">Выйти</button>
+  </div>
+  <div class="main">
+    <div id="notice-channel" class="muted" style="margin-bottom:14px;font-size:13.5px"></div>
+    <h2 id="headline">Рейсы и предупреждения</h2>
+    <div id="trips"></div>
+    <div class="empty" id="trips-empty" style="display:none">Активных рейсов нет — новые появятся автоматически.</div>
+
+    <div class="section-title">Уведомления</div>
+    <div class="feed" id="notifications"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hm = (iso) => iso ? iso.slice(11, 16) : "—";
+const STATUS = {
+  active: ["b-new", "В пути"], at_risk: ["b-risk", "Риск задержки"],
+  resolved: ["b-resolved", "Окно перенесено"], accepted_late: ["b-late", "Опоздание согласовано"],
+  rescheduled: ["b-resolved", "Перенесён на другой рейс"], delivered: ["b-done", "Доставлен"],
+};
+let pollTimer = null;
+
+async function api(path, opts = {}) {
+  const o = { headers: {}, ...opts };
+  if (o.body) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(o.body); }
+  const r = await fetch(path, o);
+  if (r.status === 401) { showLogin(); throw new Error("Требуется вход"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+
+function showLogin() { $("#view-app").classList.remove("authed"); $("#view-login").style.display = "flex"; if (pollTimer) clearInterval(pollTimer); }
+
+async function loadClients() {
+  try {
+    const d = await api("/api/clients");
+    const sel = $("#login-select");
+    sel.innerHTML = d.clients.map((c) => `<option value="${c.id}">${esc(c.name)} — ${esc(c.company || "")}</option>`).join("");
+    if (sel.options.length) sel.selectedIndex = 0;
+  } catch (_) {}
+}
+$("#login-btn").addEventListener("click", async () => {
+  const sel = $("#login-select");
+  const id = parseInt(sel.value || (sel.options[0] && sel.options[0].value), 10);
+  if (!id) return;
+  await api("/api/auth/login", { method: "POST", body: { client_id: id } });
+  location.reload();
+});
+$("#logout-btn").addEventListener("click", async () => { await api("/api/auth/logout", { method: "POST" }); location.reload(); });
+
+function renderWarn(w, trip) {
+  const opts = (trip.status === "delivered" || trip.status === "rescheduled") ? "" : `
+    <div class="options">${w.options.map((o) => `
+      <label class="opt"><input type="radio" name="w${w.id}" value="${o.id}">
+        <span>${esc(o.title)}</span></label>`).join("")}</div>
+    <div style="margin-top:10px"><button class="btn btn-warn btn-sm" data-warning="${w.id}">Подтвердить выбранный вариант</button></div>`;
+  const closed = (trip.status === "delivered" || trip.status === "rescheduled")
+    ? `<div class="muted" style="margin-top:8px;font-size:12.5px">Рейс уже завершён — выбор варианта недоступен.</div>` : "";
+  return `
+  <div class="warning">
+    <div class="t">⚠ Предупреждение о риске задержки (${hm(w.created_at)})</div>
+    <div>${esc(w.text)}</div>
+    ${opts}${closed}
+  </div>`;
+}
+
+function renderAnswered(w, trip) {
+  const opt = (w.options || []).find((o) => o.id === trip.chosen_option);
+  return `<div class="note-answered">✓ Ответ принят (${hm(w.answered_at)}): ${esc(opt ? opt.title : "вариант выбран")}. Решение записано в 1С:ТМС.</div>`;
+}
+
+async function refresh() {
+  let d;
+  try { d = await api("/api/me/state"); } catch (_) { return; }
+  $("#demo-now").textContent = d.demo_now.slice(11, 16);
+  $("#user-name").textContent = d.client.name + " (" + (d.client.company || "") + ")";
+  $("#notice-channel").textContent =
+    "Предупреждения приходят вам в личный кабинет и дублируются на канал из профиля: " + d.channel_name + ".";
+  $("#trips-empty").style.display = d.trips.length ? "none" : "block";
+
+  const open = {};
+  document.querySelectorAll(".warning input[type=radio]").forEach((r) => { if (r.checked) open[r.name] = r.value; });
+  $("#trips").innerHTML = d.trips.map((t) => {
+    const [cls, name] = STATUS[t.status] || ["b-new", t.status];
+    const risk = t.status === "at_risk" && t.warnings.length;
+    return `
+    <div class="card ${risk ? "risk" : ""}">
+      <div class="row">
+        <span class="num">Рейс ${esc(t.number)}</span>
+        <span class="route">${esc(t.from_city)} → ${esc(t.to_city)}</span>
+        <span class="right"><span class="badge ${cls}">${name}</span></span>
+      </div>
+      <div class="props">
+        <span>Окно доставки: <b>${hm(t.window_start)}–${hm(t.window_end)}</b></span>
+        ${t.eta ? `<span>Прогноз прибытия: <b>${hm(t.eta)}</b></span>` : ""}
+        ${t.reason ? `<span>Причина задержки: <b>${esc(t.reason)}</b></span>` : ""}
+      </div>
+      ${t.warnings.map((w) => renderWarn(w, t)).join("")}
+      ${t.answered.map((w) => renderAnswered(w, t)).join("")}
+    </div>`;
+  }).join("");
+
+  document.querySelectorAll(".warning input[type=radio]").forEach((r) => { if (open[r.name]) { r.checked = true; } });
+  document.querySelectorAll(".warning .btn").forEach((b) => b.addEventListener("click", async () => {
+    const wid = b.dataset.warning;
+    const chosen = document.querySelector(`input[name="w${wid}"]:checked`);
+    if (!chosen) { alert("Сначала выберите вариант решения."); return; }
+    b.disabled = true;
+    try { await api(`/api/warnings/${wid}/choose`, { method: "POST", body: { option_id: parseInt(chosen.value, 10) } }); }
+    catch (e) { alert("Ошибка: " + e.message); b.disabled = false; return; }
+    refresh();
+  }));
+
+  $("#notifications").innerHTML = d.notifications.length
+    ? d.notifications.map((n) => `<div class="ev"><span class="tp">${n.channel === "email" ? "email" : n.channel === "sms" ? "SMS" : "кабинет"}</span><span>${esc(n.text.slice(0, 160))}${n.text.length > 160 ? "…" : ""}</span><span class="when">${esc(n.created_at.slice(11, 16))}</span></div>`).join("")
+    : '<div class="empty">Пока уведомлений нет. Предупреждение придёт, если рейс окажется под риском задержки.</div>';
+}
+
+(async function init() {
+  await loadClients();
+  try { await api("/api/me/state"); } catch (_) { return; }
+  $("#view-login").style.display = "none";
+  $("#view-app").classList.add("authed");
+  await refresh();
+  pollTimer = setInterval(refresh, 4000);
+})();
+</script>
+</body>
+</html>
